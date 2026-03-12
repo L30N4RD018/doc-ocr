@@ -1,0 +1,12 @@
+# Solo dependencias de paddle — NO incluir paddlepaddle-gpu aquí
+# (se instala por separado con --no-deps en el Dockerfile)
+--index-url https://www.paddlepaddle.org.cn/packages/stable/cu123/
+
+httpx
+numpy
+protobuf
+Pillow
+decorator
+opt_einsum==3.3.0
+networkx
+typing_extensions

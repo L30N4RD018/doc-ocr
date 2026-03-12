@@ -1,0 +1,12 @@
+services:
+  ocr:
+    build: .
+    image: doc-ocr
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
+      - TQDM_DISABLE=1
+    volumes:
+      - ./data:/app/data
