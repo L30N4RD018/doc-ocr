@@ -1,10 +1,10 @@
 # ── Salidas del pipeline ──────────────────────────────────────────
-output/
 data/
 
+
 # ── Modelos PaddleOCR ─────────────────────────────────────────────
-models/
 .paddleocr/
+.paddlex_home/
 .paddlex/
 
 # ── Python ────────────────────────────────────────────────────────

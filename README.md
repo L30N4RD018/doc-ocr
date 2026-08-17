@@ -1,124 +1,152 @@
 # doc-ocr
 
-Pipeline de extracción estructural de documentos PDF escaneados. Convierte resoluciones, normativas y documentos legales en texto estructurado, Markdown navegable y JSON jerárquico — preservando el orden de lectura exacto y las tablas con su estructura original.
+Structural extraction pipeline for scanned PDFs. Turns regulations, resolutions and legal
+documents into structured text, navigable Markdown and hierarchical JSON — preserving exact
+reading order and keeping tables as tables.
+
+Built to process Colombian health-sector regulation, where the source documents are scans of
+printed pages full of bordered tables, and where a table flattened into loose lines of text is
+worse than no extraction at all.
 
 ---
 
-## Cómo funciona
+## The idea: find the geometry first, OCR second
 
-El pipeline detecta primero la geometría del documento antes de llamar al modelo OCR. Esto significa que el modelo nunca ve una página completa — solo ve las regiones que ya fueron identificadas como texto o las celdas exactas de cada tabla.
+Most OCR pipelines hand the model a whole page and try to reconstruct structure from the text
+it returns. That loses tables — cells come back as a stream of fragments, and any attempt to
+rebuild rows and columns from coordinates afterwards is guesswork.
+
+This pipeline inverts the order. **OpenCV finds the structure before the OCR model sees
+anything**, so the model never looks at a full page — only at regions already known to be
+paragraphs, or at the exact pixels of a single table cell:
 
 ```
 PDF
- └─▶ Páginas PNG (pdf2image, 300 DPI)
-      └─▶ Por cada página:
-           ├─▶ TableLineDetector (OpenCV morfológico)
-           │    └─▶ Celdas recortadas → OCR batch → TableStructure
-           └─▶ TextRegionDetector (OpenCV morfológico)
-                └─▶ Regiones recortadas → OCR → párrafos de texto
- └─▶ Stream ordenado por (página, Y)
+ └─▶ Pages → PNG (pdf2image, 300 DPI)
+      └─▶ For each page:
+           ├─▶ TableLineDetector  (morphological ops: erode/dilate to isolate
+           │    │                  horizontal + vertical rules, intersect to a grid)
+           │    └─▶ Crop each cell → batch OCR → TableStructure(rows, cols, spans)
+           └─▶ TextRegionDetector (table areas masked out first)
+                └─▶ Crop each region → OCR → paragraph
+ └─▶ Merge into one stream ordered by (page, Y)
       └─▶ Markdown + JSON
 ```
 
-Para PDFs con texto vectorial embebido el pipeline usa `pdfplumber` directamente, sin conversión a imagen ni OCR.
+Two consequences worth noting:
+
+- **A cell's text is unambiguous.** It came from a crop of that cell, so row/column assignment
+  is geometric fact, not inference. Row and column spans survive.
+- **Reading order is the page's own.** Regions are sorted top-to-bottom by their bounding box,
+  so a Markdown table lands exactly where it sat between two paragraphs.
+
+If a page yields no text regions, the pipeline falls back to full-page OCR with the table areas
+masked, so nothing is silently dropped.
+
+**PDFs that already carry vector text skip all of this.** `is_vectorial_pdf()` samples the first
+pages, and if there is a real text layer the pipeline reads it with `pdfplumber` — no rasterising,
+no OCR, no GPU.
 
 ---
 
-## Requisitos
+## Requirements
 
-- Docker con NVIDIA Container Toolkit
-- GPU NVIDIA con soporte CUDA 12.3
-- Driver ≥ 525
+- Docker with the NVIDIA Container Toolkit
+- An NVIDIA GPU with CUDA 12.3 support, driver ≥ 525
+
+The OCR engine is **PP-OCRv5 server** (detection + recognition) via PaddleOCR 3.x on
+PaddlePaddle GPU 3.1.0. `--no-gpu` forces CPU, at a considerable cost in speed.
 
 ---
 
-## Uso rápido
+## Quick start
 
 ```bash
-# Construir la imagen (solo la primera vez o tras cambios)
-docker compose build
+docker compose build                                     # first time only
 
-# Procesar un documento
-docker compose run --rm ocr data/documento.pdf -o data/output/
+docker compose run --rm ocr data/document.pdf -o data/output/
 
-# Solo páginas específicas
-docker compose run --rm ocr data/documento.pdf --pages 1 2 3 -o data/output/
-
-# Forzar modo OCR aunque el PDF sea vectorial
-docker compose run --rm ocr data/documento.pdf --mode ocr
-
-# Guardar imágenes de debug con detecciones dibujadas
-docker compose run --rm ocr data/documento.pdf --save-images
+docker compose run --rm ocr data/document.pdf --pages 1 2 3 -o data/output/
+docker compose run --rm ocr data/document.pdf --mode ocr      # force OCR on a vector PDF
+docker compose run --rm ocr data/document.pdf --save-images   # dump detection overlays
 ```
 
-Los modelos de PaddleOCR se descargan automáticamente la primera vez que el contenedor arranca y quedan persistidos en el volumen `ocr_models`. Los siguientes arranques son inmediatos.
+PaddleOCR downloads its weights on first run and persists them in the `paddlex-models` volume,
+so later runs start immediately.
 
 ---
 
-## Opciones CLI
+## CLI
 
-| Argumento | Default | Descripción |
+| Argument | Default | Description |
 |---|---|---|
-| `pdf` | — | Ruta al PDF de entrada |
-| `-o`, `--output` | `output` | Directorio de salida |
-| `--dpi` | `300` | Resolución para conversión PDF → imagen |
-| `--mode` | `auto` | `auto` · `native` (pdfplumber) · `ocr` (forzar OCR) |
-| `--pages N [N ...]` | todas | Páginas a procesar en base 1 |
-| `--min-conf` | `0.45` | Confianza mínima OCR `[0.0–1.0]` |
-| `--save-images` | off | Guarda PNGs con detecciones dibujadas |
-| `--tensorrt` | off | Activa TensorRT (requiere instalación previa) |
-| `--no-gpu` | off | Fuerza ejecución en CPU |
-| `-v`, `--verbose` | off | Logs de depuración |
+| `pdf` | — | Path to the input PDF |
+| `-o`, `--output` | `output` | Output directory |
+| `--dpi` | `300` | Resolution for PDF → image conversion |
+| `--mode` | `auto` | `auto` · `native` (pdfplumber) · `ocr` (force OCR) |
+| `--pages N [N ...]` | all | 1-based page numbers to process |
+| `--min-conf` | `0.45` | Minimum OCR confidence `[0.0–1.0]` |
+| `--save-images` | off | Save PNGs with detections drawn on them |
+| `--tensorrt` | off | Enable TensorRT (must be installed in the image) |
+| `--no-gpu` | off | Run on CPU |
+| `-v`, `--verbose` | off | Debug logging |
 
 ---
 
-## Salidas
+## Output
 
-Por cada documento procesado se generan tres archivos en el directorio de salida:
+Three files per document:
 
-| Archivo | Descripción |
+| File | Contents |
 |---|---|
-| `<nombre>.md` | Markdown con tablas GFM intercaladas en su posición exacta |
-| `<nombre>.json` | Estructura jerárquica completa serializada |
-| `<nombre>_ocr.txt` | Texto plano por página, útil para depuración |
+| `<name>.md` | Markdown, with GFM tables inline at their original position |
+| `<name>.json` | The full `DocumentStructure` serialised |
+| `<name>_ocr.txt` | Plain text per page — useful when debugging a bad extraction |
 
-Con `--save-images` se añade un directorio `images/` con:
-- `page_NNN_detection.png` — celdas de tabla detectadas
-- `page_NNN_text_regions.png` — regiones de texto detectadas
+`--save-images` adds an `images/` directory with `page_NNN_detection.png` (detected table cells)
+and `page_NNN_text_regions.png` (detected text regions). When an extraction goes wrong, these
+show whether the failure was in detection or in recognition — which is usually the whole
+question.
 
 ---
 
-## Estructura del proyecto
+## Layout
 
 ```
-├── main.py                 # CLI
-├── pipeline.py             # Orquestador principal
-├── engine.py               # Wrapper PaddleOCR (PP-OCRv5 server)
-├── table_detector.py       # Detección geométrica de tablas + OCR batch
-├── text_region_detector.py # Detección de regiones de texto
-├── pdf_converter.py        # PDF → PNG página a página
-├── native_extractor.py     # Extracción nativa para PDFs vectoriales
-├── schemas.py              # Modelos de datos (DocumentStructure, TableStructure…)
-├── markdown_renderer.py    # Renderizador Markdown / HTML para tablas con spans
-├── json_writer.py          # Serializador JSON
-├── Dockerfile
-├── docker-compose.yml
-└── requirements.txt
+main.py                        CLI entry point
+pipeline.py                    ResolutionPipeline — orchestrates the whole run
+detector/
+  table_detector.py            TableLineDetector: morphological grid → CellBBox
+  text_region_detector.py      TextRegionDetector: text regions, table areas masked
+  layout_analyzer.py           column detection and reading-order reordering
+  block_classifier.py          block typing
+ocr/
+  engine.py                    PaddleOCR wrapper (single + batch), confidence filtering
+  pdf_converter.py             PDF → PNG, page by page
+  preprocessor.py              binarisation and deskew
+extractors/
+  native_extractor.py          vector-PDF path via pdfplumber
+  structure_builder.py         assembles DocumentStructure, drops text already in tables
+  table_extractor.py
+  text_extractor.py
+models/schemas.py              RawBlock · CellData · TableStructure · Section · DocumentStructure
+output/
+  markdown_renderer.py         Markdown / HTML rendering for tables with spans
+  json_writer.py
 ```
 
 ---
 
-## Volúmenes
+## Limits
 
-| Volumen | Ruta en contenedor | Propósito |
-|---|---|---|
-| `./data` | `/app/data` | Documentos de entrada y salida |
-| `ocr_models` | `/app/models` | Modelos PaddleOCR persistidos |
+- **Bordered tables only.** The detector works from ruled lines. Tables laid out purely by
+  whitespace are not detected as tables and fall through to the text-region path.
+- Tuned on Colombian health-sector regulation: A4 portrait scans, printed text. Handwriting and
+  dense multi-column layouts are outside what it was built for.
+- No test suite. The debug overlays are the verification tool in practice.
 
 ---
 
-## Motor OCR
+## Licence
 
-Usa **PP-OCRv5 server** (detección + reconocimiento) vía PaddleOCR 3.x sobre PaddlePaddle GPU 3.1.0 con CUDA 12.3.
-
-El procesamiento es región-first: el detector morfológico (OpenCV) identifica las zonas de interés y el modelo OCR solo procesa esos recortes. Las celdas de tabla se envían al modelo en batch por tabla, no una a una.
+MIT — see [LICENSE](LICENSE).

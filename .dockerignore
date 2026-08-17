@@ -3,11 +3,11 @@
 .gitignore
 
 # ── Salidas del pipeline ──────────────────────────────────────────
-output/
+# OJO: no ignorar output/ ni models/, son paquetes Python del proyecto.
+# Las salidas reales van a data/output/, ya cubierto por data/.
 data/
 
 # ── Modelos PaddleOCR ─────────────────────────────────────────────
-models/
 .paddleocr/
 .paddlex/
 

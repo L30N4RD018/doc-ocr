@@ -4,7 +4,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # PaddleOCR descarga los modelos aquí la primera vez que arranca.
 # En ejecuciones posteriores los encuentra en el volumen y los reutiliza.
-ENV PADDLEX_HOME=/app/models
+# No usar /app/models: ese directorio es el paquete Python del proyecto.
+ENV PADDLEX_HOME=/app/.paddlex_home
 
 # ── Sistema ───────────────────────────────────────────────────────
 RUN apt-get update && apt-get install -y \

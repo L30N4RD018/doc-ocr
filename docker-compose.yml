@@ -10,3 +10,7 @@ services:
       - TQDM_DISABLE=1
     volumes:
       - ./data:/app/data
+      - paddlex-models:/app/.paddlex_home
+
+volumes:
+  paddlex-models:
